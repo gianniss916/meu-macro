@@ -12,6 +12,7 @@ import {
   copyBlockToDate,
   copyDayToDate,
   clearDietDay,
+  savePeriodSchedule,
   toggleFavoriteFood,
   saveCustomFood,
   deleteCustomFood,
@@ -20,6 +21,7 @@ import {
 } from './state.js';
 import {
   MEAL_PERIODS,
+  DEFAULT_PERIOD_SCHEDULE,
   WEEKDAYS_SHORT,
   todayStr,
   nowTimeStr,
@@ -62,7 +64,7 @@ export function renderDiet() {
   const today = todayStr();
   const { dietDaysMap } = getDerived();
   const entries = getDietEntriesForDate(dateStr);
-  const blocks = groupEntriesIntoBlocks(entries);
+  const blocks = groupEntriesIntoBlocks(entries, state.config.periodSchedule);
   const totals = sumMacros(entries);
   const target = getTargetForDate(dateStr);
 
@@ -95,7 +97,7 @@ export function renderDiet() {
       <div class="macro-mini">
         <div class="macro-mini-top">
           <span>${label}</span>
-          <b>${over ? `+${Math.abs(val)}g` : `${Math.max(0, val)}g`} <span class="muted">/ ${Math.round(goalVal)}</span></b>
+          <b>${over ? `+${Math.abs(val)}` : Math.max(0, val)} <span class="muted">/ ${Math.round(goalVal)}g</span></b>
         </div>
         <div class="prog-track">
           <div class="prog-fill ${consumed > goalVal * 1.1 ? 'over' : cls}" style="width:${pct}%"></div>
@@ -104,7 +106,6 @@ export function renderDiet() {
     `;
   };
 
-  // Linha do tempo compacta: somente blocos com registros
   const yesterdayStr = addDays(dateStr, -1);
   const yesterdayHas = (dietDaysMap[yesterdayStr] || []).length > 0;
 
@@ -213,6 +214,9 @@ export function renderDiet() {
 
           <div class="row-gap">
             ${dateStr !== today ? `<button class="btn mini" data-pick-date="${today}" type="button">Hoje</button>` : ''}
+            <button class="icon-btn" data-act="open-periods" type="button" title="Configurar horários dos períodos" aria-label="Configurar horários dos períodos">
+              ${icon('clock', 15)}
+            </button>
             <button class="icon-btn" data-act="day-menu" type="button" title="Opções do dia" aria-label="Opções do dia">
               ${icon('copy', 15)}
             </button>
@@ -247,16 +251,18 @@ export function renderDiet() {
         </div>
       </section>
 
-      <div class="btn-row">
-        <button class="btn primary" data-act="open-add-food" type="button" style="flex:1;">
-          ${icon('plus', 15)} Adicionar alimento
+      <div class="diet-actions">
+        <button class="btn primary full" data-act="open-add-food" type="button" style="padding:11px 14px;">
+          ${icon('plus', 16)} Adicionar alimento
         </button>
-        <button class="btn" data-act="open-quick-add" type="button">
-          ${icon('zap', 15)} Quick Add
-        </button>
-        <button class="btn" data-act="open-library" type="button">
-          ${icon('book', 15)} Biblioteca
-        </button>
+        <div class="cols-2">
+          <button class="btn full" data-act="open-quick-add" type="button">
+            ${icon('zap', 15)} Quick Add
+          </button>
+          <button class="btn full" data-act="open-library" type="button">
+            ${icon('book', 15)} Biblioteca
+          </button>
+        </div>
       </div>
 
       ${timelineHtml}
@@ -264,12 +270,76 @@ export function renderDiet() {
   `;
 }
 
+// Configurador dos horarios dos periodos (Cafe, Almoco, Lanche, Jantar, Ceia)
+export function openPeriodScheduleModal(ctx) {
+  const sched = { ...DEFAULT_PERIOD_SCHEDULE, ...(state.config.periodSchedule || {}) };
+
+  const rowsHtml = MEAL_PERIODS.map((p) => {
+    const cur = sched[p.id] || DEFAULT_PERIOD_SCHEDULE[p.id];
+    return `
+      <div class="food-row" style="display:grid;gap:8px;padding:12px;">
+        <div class="card-title" style="font-size:13px;">${p.label}</div>
+        <div class="cols-2">
+          <label class="field">
+            <span>Início</span>
+            <input class="inp num" type="time" data-ps-start="${p.id}" value="${esc(cur.start)}" required />
+          </label>
+          <label class="field">
+            <span>Fim</span>
+            <input class="inp num" type="time" data-ps-end="${p.id}" value="${esc(cur.end)}" required />
+          </label>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  const html = `
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>Horários dos períodos</h2>
+        <button class="icon-btn" data-close-modal type="button">${icon('close', 16)}</button>
+      </div>
+      <p class="muted" style="font-size:12px;">
+        Defina de qual horário até qual horário cada refeição é sugerida automaticamente ao registrar um alimento.
+      </p>
+      <form id="period-schedule-form" class="stack" style="gap:10px;">
+        ${rowsHtml}
+        <div class="btn-row" style="margin-top:4px;">
+          <button class="btn" id="ps-reset" type="button">Padrão</button>
+          <button class="btn primary" type="submit" style="flex:1;">${icon('check', 15)} Salvar horários</button>
+        </div>
+      </form>
+    </div>
+  `;
+
+  ctx.openModal(html, (modalEl) => {
+    modalEl.querySelector('#ps-reset').addEventListener('click', async () => {
+      await savePeriodSchedule({ ...DEFAULT_PERIOD_SCHEDULE });
+      ctx.showToast('Horários restaurados para o padrão');
+      openPeriodScheduleModal(ctx);
+    });
+
+    modalEl.querySelector('#period-schedule-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const next = {};
+      for (const p of MEAL_PERIODS) {
+        const start = modalEl.querySelector(`[data-ps-start="${p.id}"]`).value || DEFAULT_PERIOD_SCHEDULE[p.id].start;
+        const end = modalEl.querySelector(`[data-ps-end="${p.id}"]`).value || DEFAULT_PERIOD_SCHEDULE[p.id].end;
+        next[p.id] = { start, end };
+      }
+      await savePeriodSchedule(next);
+      ctx.showToast('Horários dos períodos salvos');
+      ctx.closeModal();
+    });
+  });
+}
+
 // Modal unificado de registro de alimento (1 toque + busca + Quick Add + Biblioteca)
 export function openAddFoodModal(ctx, opts = {}) {
   const dateStr = opts.dateStr || state.selectedDate || todayStr();
   let curTime = opts.time || nowTimeStr();
-  let curPeriod = opts.period || inferPeriodFromTime(curTime);
-  let activeMode = opts.mode || 'search'; // 'search' | 'quick' | 'library'
+  let curPeriod = opts.period || inferPeriodFromTime(curTime, state.config.periodSchedule);
+  let activeMode = opts.mode || 'search';
   let searchQuery = '';
   let selectedFoodForQty = null;
 
@@ -364,7 +434,7 @@ export function openAddFoodModal(ctx, opts = {}) {
             <div class="food-row-meta">${item.defaultQty} ${esc(item.unit)} · ${item.kcal} kcal · P ${item.p} · C ${item.c} · G ${item.f}</div>
           </div>
           <div class="row-gap">
-            <button class="icon-btn danger" data-del-lib="${isRecipe ? 'recipe' : 'custom'}|${esc(item.id)}" type="button" style="width:32px;height:32px;">
+            <button class="icon-btn danger" data-del-lib="${isRecipe ? 'recipe' : 'custom'}|${esc(item.id)}|${esc(item.name)}" type="button" style="width:32px;height:32px;">
               ${icon('trash', 13)}
             </button>
             <button class="icon-btn sail" data-onetap-food="${esc(item.id)}" type="button" style="width:34px;height:34px;" title="Adicionar em 1 toque">
@@ -375,9 +445,9 @@ export function openAddFoodModal(ctx, opts = {}) {
       `;
 
       bodyHtml = `
-        <div class="btn-row">
-          <button class="btn primary mini" id="btn-new-custom-food" type="button">${icon('plus', 13)} Novo alimento</button>
-          <button class="btn mini" id="btn-new-recipe" type="button">${icon('plus', 13)} Nova receita</button>
+        <div class="cols-2">
+          <button class="btn primary full" id="btn-new-custom-food" type="button">${icon('plus', 14)} Novo alimento</button>
+          <button class="btn full" id="btn-new-recipe" type="button">${icon('plus', 14)} Nova receita</button>
         </div>
 
         <div class="food-list">
@@ -395,7 +465,6 @@ export function openAddFoodModal(ctx, opts = {}) {
         </div>
       `;
     } else {
-      // Modo Busca + Favoritos + Recentes
       const catalog = getAllFoodCatalog();
       const byId = new Map(catalog.map((f) => [f.id, f]));
       let items = [];
@@ -450,7 +519,7 @@ export function openAddFoodModal(ctx, opts = {}) {
         .join('');
 
       bodyHtml = `
-        <div style="position:relative;">
+        <div>
           <input
             id="food-search-inp"
             class="inp"
@@ -472,12 +541,12 @@ export function openAddFoodModal(ctx, opts = {}) {
           <button class="icon-btn" data-close-modal type="button" aria-label="Fechar">${icon('close', 16)}</button>
         </div>
 
-        <div class="row-between" style="gap:10px;">
-          <label class="field" style="width:120px;flex-shrink:0;">
+        <div class="stack" style="gap:10px;">
+          <label class="field" style="max-width:150px;">
             <span>Horário</span>
             <input id="meal-time-inp" class="inp num" type="time" value="${esc(curTime)}" />
           </label>
-          <div class="field" style="flex:1;">
+          <div class="field">
             <span>Período</span>
             <div class="chip-row">${periodChips}</div>
           </div>
@@ -496,10 +565,9 @@ export function openAddFoodModal(ctx, opts = {}) {
     `;
 
     ctx.openModal(html, (modalEl) => {
-      // Horario & Periodo
       modalEl.querySelector('#meal-time-inp')?.addEventListener('change', (e) => {
         curTime = e.target.value || nowTimeStr();
-        curPeriod = inferPeriodFromTime(curTime);
+        curPeriod = inferPeriodFromTime(curTime, state.config.periodSchedule);
         renderModalContent();
       });
 
@@ -518,11 +586,12 @@ export function openAddFoodModal(ctx, opts = {}) {
         });
       });
 
-      // Busca
       const searchEl = modalEl.querySelector('#food-search-inp');
       if (searchEl) {
-        searchEl.focus();
-        searchEl.setSelectionRange(searchEl.value.length, searchEl.value.length);
+        if (searchQuery) {
+          searchEl.focus();
+          searchEl.setSelectionRange(searchEl.value.length, searchEl.value.length);
+        }
         searchEl.addEventListener('input', (e) => {
           searchQuery = e.target.value;
           renderModalContent();
@@ -531,7 +600,6 @@ export function openAddFoodModal(ctx, opts = {}) {
 
       const catalogById = new Map(getAllFoodCatalog().map((f) => [f.id, f]));
 
-      // 1-tap add direto!
       modalEl.querySelectorAll('[data-onetap-food]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const food = catalogById.get(btn.dataset.onetapFood);
@@ -551,7 +619,6 @@ export function openAddFoodModal(ctx, opts = {}) {
         });
       });
 
-      // Abrir ajuste de quantidade
       modalEl.querySelectorAll('[data-pick-food]').forEach((el) => {
         el.addEventListener('click', () => {
           const food = catalogById.get(el.dataset.pickFood);
@@ -561,7 +628,6 @@ export function openAddFoodModal(ctx, opts = {}) {
         });
       });
 
-      // Favoritar
       modalEl.querySelectorAll('[data-fav-food]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           await toggleFavoriteFood(btn.dataset.favFood);
@@ -569,7 +635,6 @@ export function openAddFoodModal(ctx, opts = {}) {
         });
       });
 
-      // Tela de quantidade
       if (selectedFoodForQty) {
         const qtyInp = modalEl.querySelector('#qty-input');
         const previewEl = modalEl.querySelector('#qty-preview');
@@ -629,7 +694,6 @@ export function openAddFoodModal(ctx, opts = {}) {
         });
       }
 
-      // Quick Add form
       modalEl.querySelector('#quick-add-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const name = modalEl.querySelector('#qa-name').value.trim() || 'Lançamento rápido';
@@ -659,18 +723,26 @@ export function openAddFoodModal(ctx, opts = {}) {
         ctx.closeModal();
       });
 
-      // Biblioteca acoes
       modalEl.querySelector('#btn-new-custom-food')?.addEventListener('click', () => {
-        openCustomFoodModal(ctx, () => openAddFoodModal(ctx, { dateStr, time: curTime, period: curPeriod, mode: 'library' }));
+        openCustomFoodModal(ctx, () =>
+          openAddFoodModal(ctx, { dateStr, time: curTime, period: curPeriod, mode: 'library' })
+        );
       });
 
       modalEl.querySelector('#btn-new-recipe')?.addEventListener('click', () => {
-        openRecipeModal(ctx, () => openAddFoodModal(ctx, { dateStr, time: curTime, period: curPeriod, mode: 'library' }));
+        openRecipeModal(ctx, () =>
+          openAddFoodModal(ctx, { dateStr, time: curTime, period: curPeriod, mode: 'library' })
+        );
       });
 
       modalEl.querySelectorAll('[data-del-lib]').forEach((btn) => {
         btn.addEventListener('click', async () => {
-          const [kind, id] = btn.dataset.delLib.split('|');
+          const [kind, id, name] = btn.dataset.delLib.split('|');
+          const ok = await ctx.confirmAction({
+            title: kind === 'recipe' ? 'Excluir receita' : 'Excluir alimento',
+            message: `Deseja realmente remover "${esc(name)}" da sua biblioteca?`
+          });
+          if (!ok) return;
           if (kind === 'recipe') await deleteRecipe(id);
           else await deleteCustomFood(id);
           ctx.showToast('Removido da biblioteca');
@@ -792,7 +864,7 @@ function openRecipeModal(ctx, onDone) {
 
         <div class="stat-pill" style="padding:10px 14px;">
           <span>Por porção (${ingredients.length} ingredientes)</span>
-          <b style="font-size:16px;">${perKcal} kcal · P ${(tot.p / servings).toFixed(1)}g · C ${(tot.c / servings).toFixed(1)}g · G ${(tot.f / servings).toFixed(1)}g</b>
+          <b style="font-size:15px;">${perKcal} kcal · P ${(tot.p / servings).toFixed(1)}g · C ${(tot.c / servings).toFixed(1)}g · G ${(tot.f / servings).toFixed(1)}g</b>
         </div>
 
         ${ingredients.length ? `
@@ -844,6 +916,10 @@ function openRecipeModal(ctx, onDone) {
       });
 
       const sInp = modalEl.querySelector('#rcp-search');
+      if (q) {
+        sInp.focus();
+        sInp.setSelectionRange(sInp.value.length, sInp.value.length);
+      }
       sInp.addEventListener('input', (e) => {
         q = e.target.value;
         renderRcp();
@@ -948,6 +1024,11 @@ function openEditEntryModal(ctx, dateStr, entry) {
     });
 
     modalEl.querySelector('#ee-del').addEventListener('click', async () => {
+      const ok = await ctx.confirmAction({
+        title: 'Excluir alimento',
+        message: `Deseja realmente remover "${esc(entry.name)}" deste dia?`
+      });
+      if (!ok) return;
       await deleteDietEntry(dateStr, entry.id);
       ctx.showToast('Item removido');
       ctx.closeModal();
@@ -1000,7 +1081,14 @@ function openCopyBlockModal(ctx, fromDateStr, blockTime, blockPeriod) {
       e.preventDefault();
       const toDate = modalEl.querySelector('#cb-date').value || today;
       const toTime = modalEl.querySelector('#cb-time').value || blockTime;
-      const count = await copyBlockToDate(fromDateStr, blockTime, blockPeriod, toDate, toTime, inferPeriodFromTime(toTime));
+      const count = await copyBlockToDate(
+        fromDateStr,
+        blockTime,
+        blockPeriod,
+        toDate,
+        toTime,
+        inferPeriodFromTime(toTime, state.config.periodSchedule)
+      );
       setSelectedDate(toDate);
       ctx.showToast(`${count} itens copiados`);
       ctx.closeModal();
@@ -1048,6 +1136,12 @@ function openDayActionsModal(ctx, dateStr) {
     });
 
     modalEl.querySelector('#btn-clear-day')?.addEventListener('click', async () => {
+      const ok = await ctx.confirmAction({
+        title: 'Limpar dia inteiro',
+        message: `Todos os ${entries.length} alimentos de ${formatDateShort(dateStr)} serão apagados.`,
+        confirmText: 'Limpar dia'
+      });
+      if (!ok) return;
       await clearDietDay(dateStr);
       ctx.showToast('Dia limpo');
       ctx.closeModal();
@@ -1084,6 +1178,10 @@ export function bindDietEvents(root, ctx) {
     openAddFoodModal(ctx, { dateStr, mode: 'library' });
   });
 
+  root.querySelector('[data-act="open-periods"]')?.addEventListener('click', () => {
+    openPeriodScheduleModal(ctx);
+  });
+
   root.querySelector('[data-act="day-menu"]')?.addEventListener('click', () => {
     openDayActionsModal(ctx, dateStr);
   });
@@ -1116,6 +1214,12 @@ export function bindDietEvents(root, ctx) {
 
   root.querySelectorAll('[data-del-entry]').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      const entry = getDietEntriesForDate(dateStr).find((i) => i.id === btn.dataset.delEntry);
+      const ok = await ctx.confirmAction({
+        title: 'Excluir alimento',
+        message: `Deseja remover "${esc(entry?.name || 'este item')}" da dieta?`
+      });
+      if (!ok) return;
       await deleteDietEntry(dateStr, btn.dataset.delEntry);
       ctx.showToast('Item removido');
     });
