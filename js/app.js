@@ -48,15 +48,14 @@ const authSubmit = document.getElementById('auth-submit');
 const authToggleMode = document.getElementById('auth-toggle-mode');
 
 let isRegisterMode = false;
+const tabScrollY = {};
 
-// Registro do Service Worker PWA
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   });
 }
 
-// Hidrata icones SVG fixos na casca do app
 function hydrateShellIcons() {
   btnLogout.innerHTML = icon('logout', 17);
   navTabs.querySelectorAll('.tab-icon[data-icon]').forEach((el) => {
@@ -64,7 +63,6 @@ function hydrateShellIcons() {
   });
 }
 
-// Notificacoes toast
 function showToast(message) {
   const el = document.createElement('div');
   el.className = 'toast';
@@ -77,7 +75,54 @@ function showToast(message) {
   }, 2400);
 }
 
-// Modais centralizados
+// Modal de confirmacao universal (funciona ate por cima de outro modal)
+function confirmAction({
+  title = 'Confirmar exclusão',
+  message = 'Tem certeza que deseja excluir este item?',
+  confirmText = 'Excluir'
+} = {}) {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    backdrop.style.zIndex = '95';
+    backdrop.innerHTML = `
+      <div class="modal-card" style="max-width:360px;">
+        <div class="modal-head">
+          <h2>${title}</h2>
+          <button class="icon-btn" data-confirm-no type="button" aria-label="Fechar">${icon('close', 16)}</button>
+        </div>
+        <p class="muted" style="font-size:13px;line-height:1.5;">${message}</p>
+        <div class="cols-2" style="margin-top:4px;">
+          <button class="btn full" data-confirm-no type="button">Cancelar</button>
+          <button class="btn danger full" data-confirm-yes type="button">${confirmText}</button>
+        </div>
+      </div>
+    `;
+
+    const finish = (val) => {
+      window.removeEventListener('keydown', onKey);
+      backdrop.remove();
+      resolve(val);
+    };
+
+    const onKey = (e) => {
+      if (e.key === 'Escape') finish(false);
+    };
+
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) finish(false);
+    });
+    backdrop.querySelectorAll('[data-confirm-no]').forEach((b) =>
+      b.addEventListener('click', () => finish(false))
+    );
+    backdrop.querySelector('[data-confirm-yes]').addEventListener('click', () => finish(true));
+
+    window.addEventListener('keydown', onKey);
+    document.body.appendChild(backdrop);
+  });
+}
+
+// Modais centralizados (preserva rolagem interna ao atualizar)
 function closeModal() {
   modalRoot.classList.add('hidden');
   modalRoot.innerHTML = '';
@@ -85,9 +130,17 @@ function closeModal() {
 }
 
 function openModal(html, onBind) {
+  const prevCard = modalRoot.querySelector('.modal-card');
+  const prevScroll = prevCard ? prevCard.scrollTop : 0;
+
   modalRoot.innerHTML = html;
   modalRoot.classList.remove('hidden');
   document.body.style.overflow = 'hidden';
+
+  const nextCard = modalRoot.querySelector('.modal-card');
+  if (nextCard && prevScroll > 0) {
+    nextCard.scrollTop = prevScroll;
+  }
 
   modalRoot.querySelectorAll('[data-close-modal]').forEach((btn) => {
     btn.addEventListener('click', closeModal);
@@ -112,12 +165,12 @@ const ctx = {
   openModal,
   closeModal,
   showToast,
+  confirmAction,
   rerender: () => renderActiveView(),
   openWeightModal: () => openWeightModal(ctx),
   openAddFoodModal: (opts) => openAddFoodModal(ctx, opts)
 };
 
-// Renderizacao principal
 function updateSyncIndicator() {
   syncDot.className = 'sync-dot';
   if (state.syncStatus === 'syncing') {
@@ -131,10 +184,15 @@ function updateSyncIndicator() {
   }
 }
 
+let lastRenderedTab = null;
+
 function renderActiveView() {
   if (!state.user) return;
 
   const tab = state.activeTab || 'dashboard';
+  const sameTab = tab === lastRenderedTab;
+  const savedScrollY = window.scrollY;
+
   const meta = TAB_META[tab] || TAB_META.dashboard;
   topbarTitle.textContent = meta.title;
   topbarSub.textContent = meta.sub();
@@ -158,15 +216,26 @@ function renderActiveView() {
     viewRoot.innerHTML = renderStrategy();
     bindStrategyEvents(viewRoot, ctx);
   }
+
+  lastRenderedTab = tab;
+
+  // Preserva posicao exata da rolagem sem pular para o topo
+  requestAnimationFrame(() => {
+    if (sameTab) {
+      window.scrollTo(0, savedScrollY);
+    } else if (typeof tabScrollY[tab] === 'number') {
+      window.scrollTo(0, tabScrollY[tab]);
+    }
+  });
 }
 
-// Navegacao entre abas
+// Navegacao entre abas (salva onde voce parou em cada aba)
 navTabs.querySelectorAll('.bottom-tab').forEach((btn) => {
   btn.addEventListener('click', () => {
     const targetTab = btn.dataset.tab;
-    if (!targetTab) return;
+    if (!targetTab || targetTab === state.activeTab) return;
+    tabScrollY[state.activeTab] = window.scrollY;
     setTab(targetTab);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   });
 });
 
@@ -188,7 +257,6 @@ window.addEventListener(
   { passive: true }
 );
 
-// Autenticacao
 function formatAuthError(code = '') {
   if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) {
     return 'E-mail ou senha incorretos.';
@@ -241,11 +309,16 @@ authForm.addEventListener('submit', async (e) => {
 });
 
 btnLogout.addEventListener('click', async () => {
+  const ok = await confirmAction({
+    title: 'Sair da conta',
+    message: 'Deseja realmente sair do Meu Macro neste dispositivo?',
+    confirmText: 'Sair'
+  });
+  if (!ok) return;
   await logoutUser();
   showToast('Sessão encerrada');
 });
 
-// Boot
 hydrateShellIcons();
 subscribeState(renderActiveView);
 
@@ -264,6 +337,7 @@ if (!isFirebaseConfigured()) {
     } else {
       stopUserSync();
       closeModal();
+      lastRenderedTab = null;
       appShell.classList.add('hidden');
       authScreen.classList.remove('hidden');
     }
