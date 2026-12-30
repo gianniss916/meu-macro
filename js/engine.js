@@ -1,10 +1,18 @@
 export const MEAL_PERIODS = [
-  { id: 'cafe', label: 'Café da manhã', startHour: 5, endHour: 10 },
-  { id: 'almoco', label: 'Almoço', startHour: 11, endHour: 14 },
-  { id: 'lanche', label: 'Lanche', startHour: 15, endHour: 17 },
-  { id: 'jantar', label: 'Jantar', startHour: 18, endHour: 21 },
-  { id: 'ceia', label: 'Ceia', startHour: 22, endHour: 4 }
+  { id: 'cafe', label: 'Café da manhã' },
+  { id: 'almoco', label: 'Almoço' },
+  { id: 'lanche', label: 'Lanche' },
+  { id: 'jantar', label: 'Jantar' },
+  { id: 'ceia', label: 'Ceia' }
 ];
+
+export const DEFAULT_PERIOD_SCHEDULE = {
+  cafe: { start: '05:00', end: '10:59' },
+  almoco: { start: '11:00', end: '14:59' },
+  lanche: { start: '15:00', end: '17:59' },
+  jantar: { start: '18:00', end: '21:59' },
+  ceia: { start: '22:00', end: '04:59' }
+};
 
 export const WEEKDAYS_SHORT = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
 
@@ -84,14 +92,28 @@ export function formatMonthShort(dateStr) {
   return `${Number(d)} ${months[Number(m) - 1] || ''}`;
 }
 
-// Periodos e agrupamento compacto da linha do tempo
-export function inferPeriodFromTime(timeStr = '12:00') {
-  const hour = Number((timeStr || '12:00').split(':')[0]);
-  if (hour >= 5 && hour <= 10) return 'cafe';
-  if (hour >= 11 && hour <= 14) return 'almoco';
-  if (hour >= 15 && hour <= 17) return 'lanche';
-  if (hour >= 18 && hour <= 21) return 'jantar';
-  return 'ceia';
+function timeToMinutes(t = '12:00') {
+  const [h, m] = String(t || '12:00').split(':').map(Number);
+  return ((Number.isFinite(h) ? h : 12) % 24) * 60 + (Number.isFinite(m) ? m : 0);
+}
+
+// Periodos e agrupamento compacto da linha do tempo (suporta horarios personalizados)
+export function inferPeriodFromTime(timeStr = '12:00', schedule = null) {
+  const mins = timeToMinutes(timeStr);
+  const sched = { ...DEFAULT_PERIOD_SCHEDULE, ...(schedule || {}) };
+
+  for (const p of MEAL_PERIODS) {
+    const cfg = sched[p.id] || DEFAULT_PERIOD_SCHEDULE[p.id];
+    const start = timeToMinutes(cfg.start);
+    const end = timeToMinutes(cfg.end);
+    if (start <= end) {
+      if (mins >= start && mins <= end) return p.id;
+    } else {
+      // Faixa que cruza a meia-noite (ex: 22:00 ate 04:59)
+      if (mins >= start || mins <= end) return p.id;
+    }
+  }
+  return 'lanche';
 }
 
 export function getPeriodLabel(periodId) {
@@ -119,13 +141,13 @@ export function sumMacros(items = []) {
 }
 
 // Agrupa itens registrados por (horario + periodo) em ordem cronologica, sem horarios vazios
-export function groupEntriesIntoBlocks(entries = []) {
+export function groupEntriesIntoBlocks(entries = [], schedule = null) {
   if (!entries.length) return [];
 
   const map = new Map();
   for (const item of entries) {
     const time = item.time || '12:00';
-    const period = item.period || inferPeriodFromTime(time);
+    const period = item.period || inferPeriodFromTime(time, schedule);
     const key = `${time}__${period}`;
     if (!map.has(key)) {
       map.set(key, {
@@ -177,7 +199,6 @@ export function computeWeightTrend(weightEntries = []) {
     };
   }
 
-  // Deduplica por data (mantem ultimo registro do dia) e ordena crescente
   const byDate = new Map();
   for (const w of weightEntries) {
     const val = Number(w.weight ?? w.peso);
@@ -256,10 +277,6 @@ export function computeExpenditure(profile = {}, weightTrendData, dietDaysMap = 
       : addDays(today, -90)
     : addDays(today, -13);
 
-  // Mapa rapido de tendencia interpolada por data
-  const trendByDate = new Map();
-  for (const pt of wSeries) trendByDate.set(pt.date, pt.trend);
-
   const getTrendAtOrBefore = (dateStr) => {
     let last = null;
     for (const pt of wSeries) {
@@ -279,7 +296,6 @@ export function computeExpenditure(profile = {}, weightTrendData, dietDaysMap = 
     const curDate = addDays(startDate, i);
     const winStart = addDays(curDate, -13);
 
-    // Coleta calorias validas na janela de 14 dias (>= 500 kcal evita logs parciais)
     let intakeSum = 0;
     let intakeDays = 0;
     for (let d = 0; d < 14; d++) {
@@ -294,7 +310,6 @@ export function computeExpenditure(profile = {}, weightTrendData, dietDaysMap = 
       }
     }
 
-    // Conta pesagens na janela
     let weighIns = 0;
     for (const pt of wSeries) {
       if (pt.date >= winStart && pt.date <= curDate) weighIns++;
@@ -310,7 +325,6 @@ export function computeExpenditure(profile = {}, weightTrendData, dietDaysMap = 
       const dailyBalanceKcal = dailyWeightDelta * 7700;
       const observedTDEE = Math.max(1150, Math.min(4800, avgIntake - dailyBalanceKcal));
 
-      // Suavizacao exponencial controlada (max drift diario suave)
       const blended = tdee + 0.14 * (observedTDEE - tdee);
       const maxStep = 28;
       const diff = Math.max(-maxStep, Math.min(maxStep, blended - tdee));
@@ -344,7 +358,6 @@ export function calculateDailyMacros(kcal, weightKg = 75, dietStyle = 'equilibra
 
   const pMult = proteinLevel === 'moderada' ? 1.6 : proteinLevel === 'extra' ? 2.3 : 2.0;
   let p = Math.round(weight * pMult);
-  // Garante que proteina nao ultrapasse 42% das calorias
   p = Math.min(p, Math.round((safeKcal * 0.42) / 4));
 
   const remainingAfterP = Math.max(200, safeKcal - p * 4);
@@ -361,7 +374,6 @@ export function calculateDailyMacros(kcal, weightKg = 75, dietStyle = 'equilibra
     f = Math.max(Math.round(weight * 0.55), Math.round((safeKcal * 0.2) / 9));
     c = Math.max(50, Math.round((safeKcal - p * 4 - f * 9) / 4));
   } else {
-    // Equilibrada
     f = Math.max(Math.round(weight * 0.65), Math.round((safeKcal * 0.27) / 9));
     c = Math.max(50, Math.round((safeKcal - p * 4 - f * 9) / 4));
   }
@@ -386,9 +398,8 @@ export function buildWeeklyProgram(baseTDEE, goal = {}, profile = {}, latestTren
         ? Math.abs(Number(goal.rateKgPerWeek) || 0.25)
         : 0;
 
-  let dailyDelta = rate * 1100; // 7700 / 7
+  let dailyDelta = rate * 1100;
 
-  // Manutencao dinamica: pequeno ajuste se tendencia sair da faixa +-0.6kg
   let dynamicNote = '';
   if (type === 'maintain' && latestTrendWeight && goal.targetWeight) {
     const drift = latestTrendWeight - targetWeight;
@@ -425,7 +436,6 @@ export function buildWeeklyProgram(baseTDEE, goal = {}, profile = {}, latestTren
     });
   }
 
-  // Data estimada de conclusao
   let estDate = null;
   let estWeeks = null;
   if (type !== 'maintain' && Math.abs(rate) > 0.01) {
@@ -466,7 +476,6 @@ export function buildCheckInProposal(config, expenditure, weightTrend) {
     weightTrend.latestTrend
   );
 
-  // Limita ajuste semanal a +-150 kcal por check-in para suavidade
   const rawDiff = idealProgram.avgKcal - currentProgramKcal;
   const clampedDiff = Math.max(-150, Math.min(150, Math.round(rawDiff / 5) * 5));
   const proposedAvgKcal = Math.max(
