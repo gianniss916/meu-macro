@@ -264,7 +264,7 @@ export function renderEvolution() {
                         <div class="food-row-name num">${formatDateBR(m.date)}</div>
                         <div class="food-row-meta">${summary || 'Sem valores'}${m.note ? ` · ${esc(m.note)}` : ''}</div>
                       </div>
-                      <button class="icon-btn danger" data-del-measure="${esc(m.id)}" type="button" style="width:32px;height:32px;">
+                      <button class="icon-btn danger" data-del-measure="${esc(m.id)}|${esc(m.date)}" type="button" style="width:32px;height:32px;">
                         ${icon('trash', 14)}
                       </button>
                     </div>
@@ -277,7 +277,6 @@ export function renderEvolution() {
       </div>
     `;
   } else {
-    // Fotos de evolucao
     const filteredPhotos =
       photoPoseFilter === 'todas'
         ? state.photos
@@ -382,7 +381,6 @@ export function renderEvolution() {
   return `<div class="stack">${navHtml}${contentHtml}</div>`;
 }
 
-// Modal rapido de peso (usado na aba Painel e na aba Evolucao)
 export function openWeightModal(ctx) {
   const today = todayStr();
   const existingToday = state.weights.find((w) => w.date === today);
@@ -573,6 +571,11 @@ function openPhotoViewModal(ctx, photo) {
 
   ctx.openModal(html, (modalEl) => {
     modalEl.querySelector('#pv-delete').addEventListener('click', async () => {
+      const ok = await ctx.confirmAction({
+        title: 'Excluir foto',
+        message: `Deseja realmente apagar a foto de ${formatDateBR(photo.date)}? Esta ação não pode ser desfeita.`
+      });
+      if (!ok) return;
       await removeProgressPhoto(photo.id);
       ctx.showToast('Foto excluída');
       ctx.closeModal();
@@ -595,7 +598,13 @@ export function bindEvolutionEvents(root, ctx) {
 
   root.querySelectorAll('[data-del-weight]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await deleteWeightEntry(btn.dataset.delWeight);
+      const dateStr = btn.dataset.delWeight;
+      const ok = await ctx.confirmAction({
+        title: 'Excluir pesagem',
+        message: `Deseja realmente apagar a pesagem de ${formatDateBR(dateStr)}?`
+      });
+      if (!ok) return;
+      await deleteWeightEntry(dateStr);
       ctx.showToast('Pesagem removida');
     });
   });
@@ -613,7 +622,13 @@ export function bindEvolutionEvents(root, ctx) {
 
   root.querySelectorAll('[data-del-measure]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await deleteMeasurementEntry(btn.dataset.delMeasure);
+      const [id, dateStr] = btn.dataset.delMeasure.split('|');
+      const ok = await ctx.confirmAction({
+        title: 'Excluir medidas',
+        message: `Deseja realmente apagar as medidas de ${formatDateBR(dateStr)}?`
+      });
+      if (!ok) return;
+      await deleteMeasurementEntry(id);
       ctx.showToast('Medida removida');
     });
   });
