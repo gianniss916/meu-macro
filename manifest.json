@@ -1,0 +1,19 @@
+{
+  "name": "Meu Macro",
+  "short_name": "Meu Macro",
+  "description": "Dieta adaptativa e evolução física pessoal",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#070708",
+  "theme_color": "#070708",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
