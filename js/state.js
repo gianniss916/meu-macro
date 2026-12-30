@@ -9,6 +9,7 @@ import {
   compressPhotoToDataUrl
 } from './firebase.js';
 import {
+  DEFAULT_PERIOD_SCHEDULE,
   todayStr,
   addDays,
   monthKeyFromDate,
@@ -46,6 +47,7 @@ function defaultConfig() {
     onboardingDone: false,
     profile,
     goal,
+    periodSchedule: { ...DEFAULT_PERIOD_SCHEDULE },
     program: buildWeeklyProgram(profile.initialTDEE, goal, profile, profile.weight),
     createdAtDate: todayStr(),
     lastCheckInDate: todayStr(),
@@ -72,10 +74,10 @@ export const state = {
   photos: [],
   dietMonths: {},
   ui: {
-    macroViewMode: 'consumed', // 'consumed' | 'remaining'
-    dashCardView: 'daily',     // 'daily' | 'weekly' | 'balance'
-    chartRange: '1M',          // '7D' | '1M' | '3M' | '6M' | 'ALL'
-    evoSection: 'weight'       // 'weight' | 'measures' | 'photos'
+    macroViewMode: 'consumed',
+    dashCardView: 'daily',
+    chartRange: '1M',
+    evoSection: 'weight'
   }
 };
 
@@ -117,7 +119,6 @@ export function setUiPref(key, value) {
   notify();
 }
 
-// Normaliza registros antigos do modulo evolucao preservando compatibilidade
 function parseEvolucaoDoc(data) {
   if (!data || typeof data !== 'object') {
     return { weights: [], measurements: [] };
@@ -186,7 +187,6 @@ export function startUserSync(user) {
   state.user = user;
   setSyncStatus('syncing');
 
-  // 1. Configuracao do Meu Macro
   unsubs.push(
     subscribeModuleDoc(
       user.uid,
@@ -199,6 +199,7 @@ export function startUserSync(user) {
             ...data,
             profile: { ...base.profile, ...(data.profile || {}) },
             goal: { ...base.goal, ...(data.goal || {}) },
+            periodSchedule: { ...DEFAULT_PERIOD_SCHEDULE, ...(data.periodSchedule || {}) },
             customFoods: Array.isArray(data.customFoods) ? data.customFoods : [],
             recipes: Array.isArray(data.recipes) ? data.recipes : [],
             favorites: Array.isArray(data.favorites) ? data.favorites : [],
@@ -218,7 +219,6 @@ export function startUserSync(user) {
     )
   );
 
-  // 2. Evolucao (compativel com Meu Organizador)
   unsubs.push(
     subscribeModuleDoc(
       user.uid,
@@ -237,7 +237,6 @@ export function startUserSync(user) {
     )
   );
 
-  // 3. Fotos (compativel com users/{uid}/photos/{photoId})
   unsubs.push(
     subscribePhotos(
       user.uid,
@@ -251,7 +250,6 @@ export function startUserSync(user) {
     )
   );
 
-  // 4. Ultimos 3 meses de dieta para calculo de TDEE e graficos
   const today = todayStr();
   const monthsToLoad = new Set([
     monthKeyFromDate(today),
@@ -280,7 +278,6 @@ export function stopUserSync() {
   state.dietMonths = {};
 }
 
-// Dados derivados (Tendencia, TDEE, Programa, Check-in)
 export function getAllDietDaysMap() {
   const map = {};
   for (const daysObj of Object.values(state.dietMonths)) {
@@ -330,7 +327,6 @@ export function getTargetForDate(dateStr) {
   return program.days[idx] || program.avgMacros;
 }
 
-// Persistencia
 async function persistConfig() {
   if (!state.user) return;
   setSyncStatus('syncing');
@@ -348,7 +344,6 @@ async function persistEvolucao() {
   if (!state.user) return;
   setSyncStatus('syncing');
   try {
-    // merge: true garante compatibilidade com campos extras do Meu Organizador
     await saveModuleDoc(
       state.user.uid,
       'evolucao',
@@ -406,11 +401,10 @@ export async function addDietEntry(dateStr, rawEntry) {
     c: Math.round((Number(rawEntry.c) || 0) * 10) / 10,
     f: Math.round((Number(rawEntry.f) || 0) * 10) / 10,
     time,
-    period: rawEntry.period || inferPeriodFromTime(time)
+    period: rawEntry.period || inferPeriodFromTime(time, state.config.periodSchedule)
   };
   current.push(entry);
 
-  // Atualiza lista de recentes para 1 toque
   if (entry.foodId) {
     const rec = [entry.foodId, ...state.config.recentFoodIds.filter((id) => id !== entry.foodId)].slice(0, 18);
     state.config.recentFoodIds = rec;
@@ -429,7 +423,7 @@ export async function updateDietEntry(dateStr, entryId, patch) {
       ...item,
       ...patch,
       time: nextTime,
-      period: patch.period ?? item.period ?? inferPeriodFromTime(nextTime)
+      period: patch.period ?? item.period ?? inferPeriodFromTime(nextTime, state.config.periodSchedule)
     };
   });
   await persistDietDay(dateStr, current);
@@ -475,7 +469,18 @@ export async function clearDietDay(dateStr) {
   await persistDietDay(dateStr, []);
 }
 
-// Biblioteca pessoal (Favoritos, Custom Foods, Receitas)
+// Horarios personalizados dos periodos (Cafe, Almoco, Lanche, Jantar, Ceia)
+export async function savePeriodSchedule(schedulePatch) {
+  state.config.periodSchedule = {
+    ...DEFAULT_PERIOD_SCHEDULE,
+    ...(state.config.periodSchedule || {}),
+    ...(schedulePatch || {})
+  };
+  notify();
+  await persistConfig();
+}
+
+// Biblioteca pessoal
 export async function toggleFavoriteFood(foodId) {
   const exists = state.config.favorites.includes(foodId);
   state.config.favorites = exists
@@ -557,7 +562,7 @@ export async function deleteRecipe(recipeId) {
   await persistConfig();
 }
 
-// Acoes de Evolucao (Peso, Medidas, Fotos)
+// Evolucao (Peso, Medidas, Fotos)
 export async function logWeightEntry(dateStr, weightVal, note = '') {
   const weight = Math.round(Number(weightVal) * 100) / 100;
   if (!Number.isFinite(weight) || weight <= 20 || weight >= 300) return;
@@ -575,7 +580,6 @@ export async function logWeightEntry(dateStr, weightVal, note = '') {
 
   state.weights.sort((a, b) => a.date.localeCompare(b.date));
 
-  // Atualiza peso atual do perfil se for o mais recente
   const latest = state.weights[state.weights.length - 1];
   if (latest && latest.date === dateStr) {
     state.config.profile.weight = weight;
@@ -662,8 +666,8 @@ export async function removeProgressPhoto(photoId) {
   }
 }
 
-// Estrategia e Check-in Semanal
-export async function saveProfileAndGoal(profilePatch, goalPatch) {
+// Estrategia, Perfil e Check-in Semanal
+export async function saveProfileAndGoal(profilePatch = {}, goalPatch = {}) {
   const nextProfile = { ...state.config.profile, ...profilePatch };
   nextProfile.initialTDEE =
     Number(profilePatch.initialTDEE) || estimateInitialTDEE(nextProfile);
@@ -686,7 +690,6 @@ export async function saveProfileAndGoal(profilePatch, goalPatch) {
     derived.weightTrend.latestTrend || nextProfile.weight
   );
 
-  // Se nao houver nenhum peso ainda, registra o peso inicial do perfil
   if (!state.weights.length && Number(nextProfile.weight) > 20) {
     await logWeightEntry(todayStr(), nextProfile.weight, 'Peso inicial');
   }
@@ -710,6 +713,16 @@ export async function acceptCheckIn() {
     ...(state.config.checkInHistory || [])
   ].slice(0, 30);
 
+  notify();
+  await persistConfig();
+}
+
+export async function deleteCheckInHistoryItem(index) {
+  const list = [...(state.config.checkInHistory || [])];
+  if (index < 0 || index >= list.length) return;
+  list.splice(index, 1);
+  state.config.checkInHistory = list;
+  state.config.lastCheckInDate = list[0]?.date || state.config.createdAtDate || todayStr();
   notify();
   await persistConfig();
 }
